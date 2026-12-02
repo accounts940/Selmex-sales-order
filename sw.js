@@ -2,7 +2,9 @@
    - App files are cached so the app opens instantly and the shell works offline.
    - Order data (Supabase) is NEVER cached: it always comes live from the network.
    - Bump VERSION when you want every phone to drop its old cached files. */
-const VERSION = "selmex-v2";
+const PREFIX = "selmex-orders-";
+const OLD = "selmex-v2"; // this app's old cache name, removed once
+const VERSION = PREFIX + "v3";
 const CORE = ["./", "index.html", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 const CDN = ["cdn.jsdelivr.net", "fonts.googleapis.com", "fonts.gstatic.com"];
 
@@ -11,7 +13,7 @@ self.addEventListener("install", e => {
 });
 
 self.addEventListener("activate", e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => (k.startsWith(PREFIX) && k !== VERSION) || k === OLD).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 const put = (req, res) => { if (res && (res.ok || res.type === "opaque")) caches.open(VERSION).then(c => c.put(req, res.clone())); return res; };
