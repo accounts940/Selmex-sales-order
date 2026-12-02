@@ -1,10 +1,10 @@
 {
-  "id": "./",
+  "id": "/Selmex-sales-order/",
   "name": "Selmex Order Tracker",
   "short_name": "Selmex",
   "description": "Selmex sales and production order tracker",
-  "start_url": "./",
-  "scope": "./",
+  "start_url": "/Selmex-sales-order/",
+  "scope": "/Selmex-sales-order/",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#ffffff",
