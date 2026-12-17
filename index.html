@@ -412,7 +412,7 @@ html{scroll-behavior:smooth;scrollbar-gutter:stable;scroll-padding-top:90px}
 ::-webkit-scrollbar-thumb{background:#c9ccf0;border-radius:10px;border:3px solid transparent;background-clip:padding-box;transition:background .2s}
 ::-webkit-scrollbar-thumb:hover{background:#8f93e0;background-clip:padding-box}
 .scroll{scroll-behavior:smooth;overscroll-behavior-x:contain}
-#sprog{position:fixed;top:0;left:0;height:3px;width:0;z-index:190;background:linear-gradient(90deg,var(--blue),var(--blue2),var(--red));transition:width .12s linear;pointer-events:none}
+#sprog{position:fixed;top:0;left:0;height:3px;width:100%;transform:scaleX(0);transform-origin:0 0;z-index:190;background:linear-gradient(90deg,var(--blue),var(--blue2),var(--red));transition:transform .12s linear;pointer-events:none}
 #totop{position:fixed;right:22px;bottom:22px;width:48px;height:48px;border-radius:50%;padding:0;display:grid;place-items:center;background:linear-gradient(135deg,var(--blue),var(--blue2));color:#fff;box-shadow:0 10px 26px #2e319255;opacity:0;transform:translateY(18px) scale(.8);pointer-events:none;transition:opacity .3s,transform .4s cubic-bezier(.3,1.4,.5,1);z-index:60}
 #totop.show{opacity:1;transform:none;pointer-events:auto}
 #totop.show:hover{transform:translateY(-4px)}
@@ -485,12 +485,12 @@ body:after{background:radial-gradient(closest-side,#e31e2414,transparent)}
 .spl-card .lcard{animation-duration:3s}
 /* 3. Smoothness: GPU-friendly motion, cheaper blur, no layout jank */
 header.top{background:#fffffff2;-webkit-backdrop-filter:none;backdrop-filter:none}
-.kpi,.panel,.card,.og tbody,.lg,nav button,.chips button{backface-visibility:hidden;-webkit-font-smoothing:antialiased}
+.kpi,.panel,.card,.og tbody,.lg,nav button,.chips button{-webkit-font-smoothing:antialiased}
 .og tbody,.card,.panel{contain:layout paint}
 .card[open] .scroll,.scroll{-webkit-overflow-scrolling:touch}
 img,svg{image-rendering:auto}
 /* tab hidden or user idle: freeze every looping animation */
-html.rest *,html.rest *:before,html.rest *:after{animation-play-state:paused!important}
+#login.rest *,#login.rest *:before,#login.rest *:after{animation-play-state:paused!important}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 
 /* ===================== partial progress ===================== */
@@ -683,6 +683,14 @@ body{-webkit-tap-highlight-color:transparent}
   .kpi,.panel{box-shadow:0 1px 2px #1b1f4a0d,0 4px 14px #1b1f4a10}
 }
 @media (pointer:coarse){html{scroll-behavior:auto}.scroll{scroll-behavior:auto}}
+/* ===================== quick taps + light scrolling ===================== */
+button,select,input,textarea,summary,label,.kpi[data-go],.ocard{touch-action:manipulation}
+html::view-transition{pointer-events:none}                      /* taps are accepted while a screen is still fading in */
+#splash.off{display:none}                                       /* the loading animation really stops once the dashboard is open */
+/* Dashboard and Orders stay ready in the background, so changing tabs does not rebuild them */
+@supports (content-visibility:hidden){
+  #dash.hide,#orders.hide{display:block!important;content-visibility:hidden;height:0;overflow:hidden;animation:none!important}
+}
 .morebar{display:flex;justify-content:center;margin:4px 0 18px}.morebar button{padding:11px 22px;border-radius:99px;min-height:44px}
 </style>
 </head>
@@ -872,7 +880,8 @@ const title = s => String(s ?? "").trim().toLowerCase().replace(/(^|[\s.'-])([a-
 const placedOn = (o, t) => o.order_date === t || (!!o.created_at && new Date(new Date(o.created_at).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10) === t);
 const placedToday = o => placedOn(o, today());
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-const fmt = d => d ? new Date(d + "T00:00:00").toLocaleDateString("en-GB", {day:"2-digit", month:"short", year:"numeric"}) : "-";
+const fmtD = new Intl.DateTimeFormat("en-GB", {day:"2-digit", month:"short", year:"numeric"}), fmtC = new Map();   // each date is worked out once, then remembered
+const fmt = d => { if (!d) return "-"; let t = fmtC.get(d); if (t === undefined) { const x = new Date(d + "T00:00:00"); t = isNaN(x) ? "Invalid Date" : fmtD.format(x); fmtC.set(d, t); } return t; };
 let IX = null, IXsrc = null, IXn = -1;
 function itemsOf(oid) {
   if (IXsrc !== items || IXn !== items.length) { IX = new Map(); items.forEach(i => { let a = IX.get(i.order_id); if (!a) IX.set(i.order_id, a = []); a.push(i); }); IXsrc = items; IXn = items.length; }
@@ -898,7 +907,8 @@ function partialPop(oid) {
 const badge = s => `<span class="b ${String(s).replace(/\s/g, "").toLowerCase()}">${esc(s)}</span>`;
 const canNew = () => me && (me.role === "Sales" || me.role === "Management");
 const canRate = () => me && (me.role === "Sales" || me.role === "Management");
-const money = n => "₹" + Number(n).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+const moneyF = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 });
+const money = n => "₹" + moneyF.format(Number(n));
 let rateCol = false, noteCol = false;
 const noteField = () => { const v = $("note").value.trim(); return v ? { note: v } : (noteCol ? { note: null } : {}); };
 const noteHtml = o => o.note ? `<b class="note">(${esc(o.note)})</b>` : "";
@@ -920,15 +930,20 @@ const recent = d => Date.now() - new Date(d) < 2 * 864e5;   // within the last 2
 const DISPATCH_KEEP_DAYS = 4;
 const within = (d, days) => Date.now() - new Date(d) < days * 864e5;
 const dispAt = o => o.dispatched_at || o.completed_at || o.created_at;
-const matches = (o, q) => !q || [o.po_id, o.company_name, o.assigned_employee, o.note].join(" ").toLowerCase().includes(q) ||
-  itemsOf(o.id).some(i => (i.item_description || "").toLowerCase().includes(q));
+const findTxt = new WeakMap();                                  // search text of each order, prepared once per load
+const matches = (o, q) => {
+  if (!q) return true;
+  let t = findTxt.get(o);
+  if (!t) findTxt.set(o, t = [[o.po_id, o.company_name, o.assigned_employee, o.note].join(" ").toLowerCase()].concat(itemsOf(o.id).map(i => (i.item_description || "").toLowerCase())));
+  return t.some(x => x.includes(q));
+};
 let toastT;
 function toast(t) { const e = $("toast"); e.textContent = t; e.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => e.classList.remove("show"), 2800); }
 
 // ---- sign in ----
 async function splashRun(fn) {          // short animated screen while the dashboard loads
-  const sp = $("splash"), t0 = Date.now(); sp.classList.add("on");
-  try { await fn(); } finally { setTimeout(() => sp.classList.remove("on"), Math.max(0, 750 - (Date.now() - t0))); }
+  const sp = $("splash"), t0 = Date.now(); sp.classList.remove("off"); void sp.offsetWidth; sp.classList.add("on");
+  try { await fn(); } finally { setTimeout(() => { sp.classList.remove("on"); setTimeout(() => { if (!sp.classList.contains("on")) sp.classList.add("off"); }, 450); }, Math.max(0, 750 - (Date.now() - t0))); }
 }
 async function boot() {
   if (!db) { $("login").classList.remove("hide"); $("go").disabled = true; $("lmsg").textContent = "Setup missing: open config.js and add your Supabase key."; return; }
@@ -980,8 +995,11 @@ $("out").onclick = async () => {
 };
 $("refresh").onclick = async () => { const ok = await load(); if (ok !== false) toast("Refreshed"); };
 
+let early = null;                                  // orders start loading together with the profile, not after it
 async function start(email) {
+  early = Promise.all([fetchAll("orders", "created_at", false), fetchAll("order_items", "id", true)]).catch(() => null);
   const { data, error } = await db.from("profiles").select("name,email,role,phone").eq("email", email.toLowerCase()).maybeSingle();
+  if (error || !data) early = null;
   if (error) {                                       // server not reachable / temporary problem: keep the sign-in, just tell the person
     $("login").classList.remove("hide"); pwReset(); $("app").classList.add("hide");
     $("lmsg").className = "msg"; $("lmsg").textContent = "Could not load your profile (" + error.message + "). Check the internet, then open the app again.";
@@ -1030,17 +1048,22 @@ async function load(opts) {
 // the database returns at most 1000 rows per request: read every page so nothing silently goes missing as the history grows
 async function fetchAll(table, col, asc) {
   const out = [], size = 1000;
-  for (let from = 0; from < 100000; from += size) {
-    const r = await db.from(table).select("*").order(col, { ascending: asc }).order("id").range(from, from + size - 1);
-    if (r.error) return { data: null, error: r.error };
-    out.push(...r.data); if (r.data.length < size) break;
+  const page = from => db.from(table).select("*").order(col, { ascending: asc }).order("id").range(from, from + size - 1);
+  for (let from = 0, many = 1; from < 100000; from += size * many, many = 3) {      // first page alone, then three pages at a time
+    const rs = await Promise.all(Array.from({ length: many }, (_, k) => page(from + k * size)));
+    for (const r of rs) {
+      if (r.error) return { data: null, error: r.error };
+      for (const x of r.data) out.push(x);
+      if (r.data.length < size) return { data: out, error: null };
+    }
   }
   return { data: out, error: null };
 }
 let loadSeq = 0;
 async function loadData(opts) {
   const silent = !!(opts && opts.silent), seq = ++loadSeq;
-  const [o, i] = await Promise.all([fetchAll("orders", "created_at", false), fetchAll("order_items", "id", true)]);
+  const first = early; early = null;
+  const [o, i] = (first && await first) || await Promise.all([fetchAll("orders", "created_at", false), fetchAll("order_items", "id", true)]);
   if (seq !== loadSeq) return;                                // a newer load started meanwhile: it will show the latest data
   if (o.error || i.error) { if (!silent) toast("Could not load data: " + (o.error || i.error).message); return false; }
   const sig = JSON.stringify([o.data, i.data]);
@@ -1135,6 +1158,13 @@ function kpiAnim() {
     const step = t => { const p = Math.min(1, (t - t0) / 650); el.textContent = Math.round(to * (1 - Math.pow(1 - p, 3))); if (p < 1) requestAnimationFrame(step); };
     requestAnimationFrame(step); });
 }
+// Draws a block only when its content really changed
+function setHTML(el, html) { if (el._html === html) return false; el._html = html; el.innerHTML = html; return true; }
+function setParts(el, parts) {                     // same, for a list of panels: only the changed panels are replaced
+  const old = el._parts; el._parts = parts;
+  if (!old || old.length !== parts.length || el.children.length !== parts.length) { el.innerHTML = parts.join(""); return; }
+  parts.forEach((h, k) => { if (h === old[k]) return; const t = document.createElement("template"); t.innerHTML = h; el.children[k].replaceWith(t.content); });
+}
 function renderDash() {
   const h = new Date().getHours(), g = h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening", t = today();
   $("hello").innerHTML = `${g}, <b>${esc(title(me.name).split(" ")[0])}</b>`;
@@ -1155,8 +1185,7 @@ function renderDash() {
     ["check","Completed",n("Completed"),"k4","Completed"],
     ["truck","Dispatched (4 days)",orders.filter(o => o.status === "Dispatched" && within(dis(o), DISPATCH_KEEP_DAYS)).length,"k6","Dispatched"],
     ["alert","Overdue",orders.filter(o => bucket(o) === "overdue").length,"k5",""]];
-  $("kpis").innerHTML = K.map(k => `<div class="kpi ${k[3]}"${k[4] ? ` data-go="${k[4]}" title="Open the full list"` : ""}><i>${ico(k[0])}</i><div><b>${k[2]}</b><small>${k[1]}</small></div></div>`).join("");
-  kpiAnim();
+  if (setHTML($("kpis"), K.map(k => `<div class="kpi ${k[3]}"${k[4] ? ` data-go="${k[4]}" title="Open the full list"` : ""}><i>${ico(k[0])}</i><div><b>${k[2]}</b><small>${k[1]}</small></div></div>`).join(""))) kpiAnim();
   const P = [
     ["Overdue", `Still open ${OVERDUE_AFTER} days after placing, or the delivery date has passed`, overdue, "late"],
     ["Due", "Placed yesterday and still open", due, ""],
@@ -1166,7 +1195,7 @@ function renderDash() {
   const pend = view.filter(o => o.status === "Pending").sort((a, b) => (a.order_date || "").localeCompare(b.order_date || ""));
   const tp = `<div class="panel sec"><div class="sh"><div><h2>Pending orders (${pend.length})</h2><p class="hint">${orders.filter(placedToday).length} placed today &middot; ${n("Pending")} waiting for production to start</p></div>` +
     (me.role === "Management" ? `<button class="pri sm" id="mailpend" type="button">Email pending list</button>` : "") + `</div>${secTable(pend)}</div>`;
-  $("secs").innerHTML = tp + P.map(p => `<div class="panel sec ${p[3]}"><h2>${p[0]} (${p[2].length})</h2><p class="hint">${p[1]}</p>${secTable(p[2])}</div>`).join("");
+  setParts($("secs"), [tp].concat(P.map(p => `<div class="panel sec ${p[3]}"><h2>${p[0]} (${p[2].length})</h2><p class="hint">${p[1]}</p>${secTable(p[2])}</div>`)));
 }
 
 let lastOSig = null, flashId = null, moreSig = null, moreN = {};
@@ -1176,7 +1205,7 @@ function renderOrders() {
   const q = $("q").value.toLowerCase().trim(), cur = $("fsp").value, dt = $("fdt").value;
   const msig = [fstat, cur, dt, onlyToday, onlyDay, onlyRecentDisp, q].join("|"); if (msig !== moreSig) { moreSig = msig; moreN = {}; }
   const names = [...new Set(orders.map(o => o.assigned_employee).filter(Boolean))].sort();
-  $("fsp").innerHTML = '<option value="">All</option>' + names.map(n => `<option value="${esc(n)}"${n === cur ? " selected" : ""}>${esc(title(n))}</option>`).join("");
+  if (setHTML($("fsp"), '<option value="">All</option>' + names.map(n => `<option value="${esc(n)}">${esc(title(n))}</option>`).join(""))) $("fsp").value = names.includes(cur) ? cur : "";
   const list = orders.filter(o => (!fstat || hasTab(o, fstat)) && (!onlyRecentDisp || o.status !== "Dispatched" || within(dispAt(o), DISPATCH_KEEP_DAYS)) && (!onlyToday || placedToday(o)) && (!onlyDay || placedOn(o, onlyDay)) && matches(o, q) && (!$("fsp").value || o.assigned_employee === $("fsp").value) && (!dt || o.delivery_date === dt));
   $("ocount").textContent = list.length + " order" + (list.length === 1 ? "" : "s") + (onlyToday ? " placed today" : onlyDay ? " placed on " + fmt(onlyDay) : "");
   const G = [
@@ -1191,10 +1220,10 @@ function renderOrders() {
     return ordTable(part, true, tab) + (l.length > part.length ? `<div class="morebar"><button type="button" class="alt" data-more="${esc(key)}">Show ${Math.min(PAGE, l.length - max)} more \u00b7 ${l.length - max} left</button></div>` : "");
   };
   if (fstat && pin && !list.includes(pin)) list.push(pin);       // keep the order you are updating on screen, even if its item just moved to another tab
-  $("olist").innerHTML = list.length ? (fstat ? `<div class="ghead"><h2>${TH[fstat][0]}${fstat === "Dispatched" && onlyRecentDisp ? " \u00b7 last " + DISPATCH_KEEP_DAYS + " days" : ""} (${list.length})</h2><span>${TH[fstat][1]}</span>${fstat === "Dispatched" ? `<button type="button" class="alt dtoggle" data-dtoggle>${onlyRecentDisp ? "Show all dispatched" : "Show last " + DISPATCH_KEEP_DAYS + " days only"}</button>` : ""}</div>` + lim(list, "tab", fstat) : G.map(g => {
+  setHTML($("olist"), list.length ? (fstat ? `<div class="ghead"><h2>${TH[fstat][0]}${fstat === "Dispatched" && onlyRecentDisp ? " \u00b7 last " + DISPATCH_KEEP_DAYS + " days" : ""} (${list.length})</h2><span>${TH[fstat][1]}</span>${fstat === "Dispatched" ? `<button type="button" class="alt dtoggle" data-dtoggle>${onlyRecentDisp ? "Show all dispatched" : "Show last " + DISPATCH_KEEP_DAYS + " days only"}</button>` : ""}</div>` + lim(list, "tab", fstat) : G.map(g => {
     const l = list.filter(g[2]);
     return l.length ? `<div class="ghead"><h2>${g[0]} (${l.length})</h2><span>${g[1]}</span></div>` + lim(l, g[0]) : "";
-  }).join("")) : '<p class="empty">No orders match. Change the search or the filters.</p>';
+  }).join("")) : '<p class="empty">No orders match. Change the search or the filters.</p>');
   const sig = [fstat, $("fsp").value, $("fdt").value, onlyToday, onlyDay, onlyRecentDisp].join("|"), ol = $("olist");
   if (lastOSig !== null && sig !== lastOSig) { ol.classList.add("enter"); clearTimeout(renderOrders.t); renderOrders.t = setTimeout(() => ol.classList.remove("enter"), 900); }
   lastOSig = sig;
@@ -1277,9 +1306,10 @@ const itemChange = async (e, sel) => {
     if (r.error) toast("Item saved, but order status could not be saved: " + r.error.message);
     else if (os === "Completed" || os === "Dispatched") celebrateNext = true;
   }
-  await db.from("activity_log").insert({ order_id: o.id, action: `${it.item_description} marked ${status}`, done_by: me.name });
+  const log = Promise.resolve(db.from("activity_log").insert({ order_id: o.id, action: `${it.item_description} marked ${status}`, done_by: me.name })).catch(() => {});
   toast("Saved"); flashId = o.id; renderDash(); renderOrders(); if (updId) drawItems(); partialPop(o.id);
   if (celebrateNext) { celebrateNext = false; celebrate(); }
+  await log;                                        // the screen is already up to date; only the next change waits for the history entry
 };
 
 // ---- inline panels (Update / Track / Edit open under the order row) ----
@@ -1578,8 +1608,8 @@ async function saveNew(po, co, empName, salesPhone, rows, autoGen) {
     msg.textContent = rb.error ? "Order saved but items failed: " + r2.error.message + ". Ask Management to delete order " + po + " and enter it again." : "Order not saved (items failed: " + r2.error.message + "). Nothing was kept, please press Save order again.";
     await load(); return;
   }
-  await db.from("activity_log").insert({ order_id: o.id, action: "Order created", done_by: me.name });
-  resetForm(); toast("Order saved"); await load(); show("orders");
+  const log = Promise.resolve(db.from("activity_log").insert({ order_id: o.id, action: "Order created", done_by: me.name })).catch(() => {});
+  resetForm(); toast("Order saved"); await Promise.all([load(), log]); show("orders");
 }
 
 async function saveEdit(po, co, empName, salesPhone, rows, del) {
@@ -1602,8 +1632,8 @@ async function saveEdit(po, co, empName, salesPhone, rows, del) {
     const rd = await db.from("order_items").delete().in("id", del).select();
     if (rd.error) return fail("Removed items could not be deleted: " + rd.error.message);
   }
-  await db.from("activity_log").insert({ order_id: id, action: "Order details edited", done_by: me.name });
-  resetForm(); toast("Order updated"); await load(); show("orders");
+  const log = Promise.resolve(db.from("activity_log").insert({ order_id: id, action: "Order details edited", done_by: me.name })).catch(() => {});
+  resetForm(); toast("Order updated"); await Promise.all([load(), log]); show("orders");
 }
 
 // ---- upload a PO / invoice / photo, read it with AI, fill the form ----
@@ -1623,7 +1653,7 @@ Rules:
 - Do not invent anything. If a value is unreadable or you are guessing, use null, or set "uncertain": true on that item, and list the top-level fields you are unsure about in uncertain_fields.
 - rate = the price per single unit exactly as printed (a plain number, no currency symbol, before tax), null if not shown. Ignore taxes, totals, addresses, GST numbers and terms.
 
-Return ONLY JSON, with no other text, in exactly this shape:
+Return ONLY JSON, with no other text, written compactly on a single line without line breaks or indentation, in exactly this shape:
 {"company_name":string|null,"po_number":string|null,"order_date":string|null,"delivery_date":string|null,"items":[{"item_description":string,"micron":string|null,"size":string|null,"quantity":number|null,"unit":string|null,"rate":number|null,"uncertain":boolean}],"uncertain_fields":[string],"notes":string|null}`;
 
 const toB64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1]); r.onerror = () => rej(new Error("Could not read the file")); r.readAsDataURL(blob); });
@@ -1639,7 +1669,7 @@ async function prepFile(file) {
     const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
     const c = document.createElement("canvas"); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
     const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
-    const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.85));
+    const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.75));
     return { blob, name: file.name.replace(/\.[^.]+$/, "") + ".jpg", mime: "image/jpeg", b64: await toB64(blob) };
   }
   throw new Error("please upload a PDF or an image (JPG or PNG)");
@@ -1649,6 +1679,13 @@ function parseJson(text) {
   const a = text.indexOf("{"), b = text.lastIndexOf("}");
   if (a < 0 || b < a) throw new Error("the AI reply could not be read");
   try { return JSON.parse(text.slice(a, b + 1)); } catch (e) { throw new Error("the AI reply could not be read"); }
+}
+
+// Wakes the PO reader quietly in the background, so the first upload does not wait for it to start
+function wakeReader() {
+  if (!db || editing || !canNew() || Date.now() - (wakeReader.at || 0) < 60000) return;
+  wakeReader.at = Date.now();
+  db.functions.invoke("super-handler", { body: { warm: true } }).catch(() => {});
 }
 
 async function extractFrom(p) {
@@ -1760,9 +1797,10 @@ async function handleFile(file) {
     setStat("err", "Could not read the file: " + esc(e.message) + ". You can still fill the form by hand." + (pendingFile ? ' <button class="alt sm" id="rmfile" type="button">Remove file</button>' : ""));
   } finally { $("pvbox").classList.remove("scanning"); $("save").disabled = false; $("fpick").value = ""; $("fsnap").value = ""; }
 }
-$("pick").onclick = () => $("fpick").click();
+$("pick").onclick = () => { wakeReader(); $("fpick").click(); };
 let camStream = null;
 async function openCam() {
+  wakeReader();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { $("fsnap").click(); return; }
   try {
     camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 } }, audio: false });
@@ -1845,16 +1883,16 @@ $("note").addEventListener("input", () => { $("notecnt").textContent = $("note")
 (function () {
   const sp = $("sprog"), tt = $("totop"), hd = document.querySelector("header.top"); let tick = false;
   const upd = () => { tick = false; const y = scrollY, h = document.documentElement.scrollHeight - innerHeight;
-    sp.style.width = (h > 0 ? y / h * 100 : 0) + "%"; tt.classList.toggle("show", y > 520); if (hd) hd.classList.toggle("scrolled", y > 8); };
+    sp.style.transform = "scaleX(" + (h > 0 ? Math.min(1, y / h) : 0) + ")"; tt.classList.toggle("show", y > 520); if (hd) hd.classList.toggle("scrolled", y > 8); };
   addEventListener("scroll", () => { if (!tick) { tick = true; requestAnimationFrame(upd); } }, { passive: true });
   tt.onclick = () => scrollTo({ top: 0, behavior: "smooth" });
   const io = "IntersectionObserver" in window ? new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add("rv-in"); io.unobserve(e.target); } }), { threshold: .06, rootMargin: "0px 0px -5% 0px" }) : null;
   window.armReveal = () => {
     if (!io || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    document.querySelectorAll("#secs .sec, #olist tbody:not(.inl), #olist .ocard, #olist .ghead").forEach(el => {
-      if (el.classList.contains("rv") || el.getBoundingClientRect().top < innerHeight) return;
-      el.classList.add("rv"); io.observe(el);
-    });
+    const sel = $("orders").classList.contains("hide") ? "#secs .sec" : "#olist tbody:not(.inl), #olist .ocard, #olist .ghead", vh = innerHeight;
+    // measure everything first, then change everything: the page is laid out once, not once per order
+    [...document.querySelectorAll(sel)].filter(el => !el.classList.contains("rv") && el.getBoundingClientRect().top >= vh)
+      .forEach(el => { el.classList.add("rv"); io.observe(el); });
   };
   const wrap = f => function () { const r = f.apply(this, arguments); armReveal(); return r; };
   renderDash = wrap(renderDash); renderOrders = wrap(renderOrders);
@@ -1924,18 +1962,29 @@ function renderChart() {
 }
 const _rd2 = renderDash; renderDash = function () { const r = _rd2.apply(this, arguments); renderChart(); return r; };
 
+// A screen you are not looking at is drawn a moment later, when the device is free (or at once if you open it)
+const whenFree = fn => "requestIdleCallback" in window ? requestIdleCallback(fn, { timeout: 2000 }) : setTimeout(fn, 400);
+const later = (fn, id) => {
+  let due = false; const flush = () => { if (due) { due = false; fn(); } };
+  const draw = () => { if ($(id).classList.contains("hide")) { if (!due) { due = true; whenFree(flush); } return; } due = false; return fn(); };
+  draw.flush = flush; return draw;
+};
+renderDash = later(renderDash, "dash"); renderOrders = later(renderOrders, "orders");
+
 // ---- tabs ----
 function show(t) {
   if (t === "new" && !canNew()) return;
   if (editing || inl) resetForm();
+  if (t === "dash") renderDash.flush(); if (t === "orders") renderOrders.flush();
   ["dash", "orders", "new"].forEach(x => $(x).classList.toggle("hide", x !== t));
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
+  if (t === "new") wakeReader();
 }
 $("tabs").onclick = e => { const b = e.target.closest("button[data-t]"); if (b) show(b.dataset.t); };
 
 // ---- keep the page still and relaxed: nothing reloads by itself, loops pause when hidden/idle ----
 (function () {
-  const h = document.documentElement; let idle;
+  const h = $("login"); let idle;                    // only the sign-in screen has endless animations: the first tap after a pause no longer re-styles the whole page
   let lastWake = 0;
   const wake = () => { const n = Date.now(); if (n - lastWake < 800 && !h.classList.contains("rest")) return; lastWake = n; h.classList.remove("rest"); clearTimeout(idle); idle = setTimeout(() => h.classList.add("rest"), 30000); };
   ["pointermove", "pointerdown", "keydown", "scroll", "touchstart"].forEach(ev => addEventListener(ev, wake, { passive: true }));
