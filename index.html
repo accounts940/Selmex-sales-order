@@ -549,8 +549,8 @@ body{-webkit-tap-highlight-color:transparent}
 #pwaBar img{width:44px;height:44px;border-radius:11px;flex:none}
 #pwaBar p{margin:0;flex:1;font-size:13px;line-height:1.35}#pwaBar b{display:block;font-size:14px;color:var(--blue)}
 #pwaBar button{padding:8px 14px;border-radius:10px}#pwaBar .no{background:#eef0fb;color:var(--blue);padding:8px 10px}
-#offline{position:fixed;top:0;left:0;right:0;z-index:250;background:#a85d00;color:#fff;text-align:center;font-size:13px;font-weight:600;padding:calc(6px + env(safe-area-inset-top,0px)) 12px 6px;transform:translateY(-100%);transition:transform .3s}
-#offline.show{transform:none}
+#offline{position:fixed;top:0;left:0;right:0;z-index:250;background:#a85d00;color:#fff;text-align:center;font-size:13px;font-weight:600;padding:calc(6px + env(safe-area-inset-top,0px)) 12px 6px;transform:translateY(-100%);visibility:hidden;transition:transform .3s,visibility 0s .3s}
+#offline.show{transform:none;visibility:visible;transition:transform .3s}
 
 /* ===================== phone + tablet layout (laptop / desktop untouched) ===================== */
 .ocards,#usheet{display:none}
@@ -963,13 +963,13 @@ $("go").onclick = async () => {
   if (!$("em").value.trim() || !$("pw").value) { $("lmsg").textContent = "Enter your email and password."; shake(); return; }
   btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Signing in...';
   const { data, error } = await db.auth.signInWithPassword({ email: $("em").value.trim(), password: $("pw").value });
-  btn.disabled = false; btn.textContent = "Sign in";
+  btn.textContent = "Sign in"; if (error) btn.disabled = false;
   if (error) { $("lmsg").textContent = "Sign in failed: " + error.message; shake(); return; }
   $("login").classList.add("leaving");
   setTimeout(async () => {
     try { await splashRun(() => start(data.user.email)); }
     catch (e) { $("lmsg").className = "msg"; $("lmsg").textContent = "Could not load: " + (e.message || e) + ". Check the internet and try again."; }
-    finally { $("login").classList.remove("leaving"); }
+    finally { $("login").classList.remove("leaving"); btn.disabled = false; }
   }, 300);
 };
 const pwToggle = () => {
@@ -1038,11 +1038,13 @@ async function load(opts) {
   const silent = !!(opts && opts.silent), bar = $("topbar"), rb = $("refresh");
   if (!silent) bar.className = "on";
   if (!silent) rb.classList.add("busy");                       // the refresh icon only spins when you press it
-  try { return await loadData(opts); }
+  let ok;
+  try { ok = await loadData(opts); return ok; }
+  catch (e) { ok = false; throw e; }
   finally {
     if (!silent) { bar.className = "done"; setTimeout(() => bar.className = "", 400); }
     setTimeout(() => rb.classList.remove("busy"), 600);
-    $("livet").textContent = "Updated " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    if (ok !== false) $("livet").textContent = "Updated " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   }
 }
 // the database returns at most 1000 rows per request: read every page so nothing silently goes missing as the history grows
@@ -1059,25 +1061,27 @@ async function fetchAll(table, col, asc) {
   }
   return { data: out, error: null };
 }
-let loadSeq = 0;
+let loadSeq = 0, writes = 0;                        // writes: counts status changes, so a list read before a change never replaces it
 async function loadData(opts) {
-  const silent = !!(opts && opts.silent), seq = ++loadSeq;
+  const silent = !!(opts && opts.silent), seq = ++loadSeq, w0 = writes;
   const first = early; early = null;
   const [o, i] = (first && await first) || await Promise.all([fetchAll("orders", "created_at", false), fetchAll("order_items", "id", true)]);
   if (seq !== loadSeq) return;                                // a newer load started meanwhile: it will show the latest data
+  if (w0 !== writes) return silent ? undefined : loadData(opts);       // something was saved while reading: this copy is already old
   if (o.error || i.error) { if (!silent) toast("Could not load data: " + (o.error || i.error).message); return false; }
   const sig = JSON.stringify([o.data, i.data]);
   if (opts && opts.silent && sig === lastSig) return;        // nothing changed: leave the screen alone
   lastSig = sig;
   if (firstLoad) { firstLoad = false; enterAnim(); }
   const derive = st => st.every(v => v === "Dispatched") ? "Dispatched" : st.every(v => v === "Done" || v === "Dispatched") ? "Completed" : st.some(v => v !== "Pending") ? "In Production" : "Pending";
+  const stamp = (x, ds) => { const now = new Date().toISOString(), u = { status: ds, completed_at: x.completed_at || now }; if (ds === "Dispatched") u.dispatched_at = x.dispatched_at || now; return u; };
   const byOrder = new Map(); i.data.forEach(y => { let a = byOrder.get(y.order_id); if (!a) byOrder.set(y.order_id, a = []); a.push(y.item_status || "Pending"); });
   orders = o.data.map(x => {
     if (x.status === "Confirmed") x = { ...x, status: "Pending" };
     if (x.status === "Pending" || x.status === "In Production" || x.status === "Completed") {      // an order follows its items
       const st = byOrder.get(x.id) || [];
       if (st.length) { const ds = derive(st);
-        if (ds !== x.status) { const back = x.status === "Completed" && ds !== "Completed" && ds !== "Dispatched"; x = { ...x, status: ds }; if (back) x.completed_at = null; if (canUpd()) db.from("orders").update(back ? { status: ds, completed_at: null } : { status: ds }).eq("id", x.id).then(r => { if (r.error && back) db.from("orders").update({ status: ds }).eq("id", x.id).then(() => {}); }); } }
+        if (ds !== x.status) { const back = x.status === "Completed" && ds !== "Completed" && ds !== "Dispatched"; x = { ...x, status: ds }; if (back) x.completed_at = null; else if (canUpd() && (ds === "Completed" || ds === "Dispatched")) Object.assign(x, stamp(x, ds)); if (canUpd()) db.from("orders").update(back ? { status: ds, completed_at: null } : ds === "Completed" || ds === "Dispatched" ? stamp(x, ds) : { status: ds }).eq("id", x.id).then(r => { if (r.error) db.from("orders").update({ status: ds }).eq("id", x.id).then(() => {}); }); } }
     }
     return x;
   });
@@ -1242,7 +1246,7 @@ $("dq").oninput = lazy(renderDash);
 $("olist").addEventListener("click", e => { const mb = e.target.closest("[data-more]"); if (mb) { moreN[mb.dataset.more] = (moreN[mb.dataset.more] || 0) + 1; renderOrders(); return; } if (e.target.closest("[data-dtoggle]")) { onlyRecentDisp = !onlyRecentDisp; renderOrders(); } });
 $("kpis").onclick = e => {
   const k = e.target.closest("[data-go]"); if (!k) return;
-  onlyToday = k.dataset.go === "Today"; onlyDay = null; fstat = onlyToday ? "" : k.dataset.go; onlyRecentDisp = fstat === "Dispatched";
+  onlyToday = k.dataset.go === "Today"; onlyDay = null; fstat = onlyToday ? "" : k.dataset.go; onlyRecentDisp = fstat === "Dispatched"; $("q").value = ""; $("fsp").value = ""; $("fdt").value = "";
   document.querySelectorAll("#chips button").forEach(x => x.classList.toggle("on", x.dataset.s === fstat));
   renderOrders(); show("orders");
 };
@@ -1286,8 +1290,9 @@ const itemChange = async (e, sel) => {
   if (!canUpd()) { toast("You can't change status"); return; }
   const it0 = items.find(x => x.id == sel.dataset.item), status = sel.value;
   if (!it0) { toast("The list was just refreshed. Please try again."); return; }
-  const { error } = await db.from("order_items").update({ item_status: status }).eq("id", it0.id);
-  if (error) { toast("Not saved: " + error.message); sel.value = it0.item_status || "Pending"; return; }
+  writes++;
+  const { data: okRow, error } = await db.from("order_items").update({ item_status: status }).eq("id", it0.id).select("id");
+  if (error || !okRow || !okRow.length) { toast("Not saved: " + (error ? error.message : "you don't have permission, or the item was removed. Press refresh.")); sel.value = it0.item_status || "Pending"; return; }
   const it = items.find(x => x.id == it0.id) || it0; it.item_status = status;
   // read this order's items back from the database, so the order status is worked out from what is really saved
   const fresh = await db.from("order_items").select("id,item_status").eq("order_id", it.order_id);
@@ -1295,7 +1300,7 @@ const itemChange = async (e, sel) => {
   const st = items.filter(x => x.order_id === it.order_id).map(x => x.item_status || "Pending");
   const os = st.every(s => s === "Dispatched") ? "Dispatched" : st.every(s => s === "Done" || s === "Dispatched") ? "Completed" : st.some(s => s !== "Pending") ? "In Production" : "Pending";
   const o = orders.find(x => x.id === it.order_id);
-  if (!o) { await load(); return; }
+  if (!o) { await load(); return true; }
   if (o.status !== os) {
     const now = new Date().toISOString(), fin = os === "Completed" || os === "Dispatched";
     const upd = { status: os, completed_at: fin ? (o.completed_at || now) : null, dispatched_at: os === "Dispatched" ? now : null };
@@ -1307,9 +1312,10 @@ const itemChange = async (e, sel) => {
     else if (os === "Completed" || os === "Dispatched") celebrateNext = true;
   }
   const log = Promise.resolve(db.from("activity_log").insert({ order_id: o.id, action: `${it.item_description} marked ${status}`, done_by: me.name })).catch(() => {});
-  toast("Saved"); flashId = o.id; renderDash(); renderOrders(); if (updId) drawItems(); partialPop(o.id);
+  writes++; toast("Saved"); flashId = o.id; renderDash(); renderOrders(); if (updId) drawItems(); partialPop(o.id);
   if (celebrateNext) { celebrateNext = false; celebrate(); }
   await log;                                        // the screen is already up to date; only the next change waits for the history entry
+  return true;
 };
 
 // ---- inline panels (Update / Track / Edit open under the order row) ----
@@ -1317,7 +1323,9 @@ let updId = null, inl = null;
 const home = () => $("new").querySelector(".lcol");
 const sheet = { el: null, open: false };
 function sheetOpen(box) {
-  const sh = $("usheet"); $("usbody").appendChild(box); sh.classList.remove("drag"); sh.querySelector(".us-panel").style.transform = "";
+  const sh = $("usheet"), other = $("usbody").firstElementChild;
+  if (other && other !== box) (other.id === "editbox" ? home() : $("holder")).appendChild(other);      // never two panels in one sheet
+  $("usbody").appendChild(box); sh.classList.remove("drag"); sh.querySelector(".us-panel").style.transform = "";
   sh.setAttribute("aria-hidden", "false"); document.documentElement.classList.add("noscroll");
   requestAnimationFrame(() => requestAnimationFrame(() => sh.classList.add("open"))); sheet.open = true;
 }
@@ -1384,7 +1392,7 @@ async function loadLog(id) {
 }
 function openUpdate(id) {
   if (inl && inl.type === "upd" && inl.id === id) { closeUpdate(); return; }   // click again = close
-  if (editing || inl) resetForm();
+  if (editing) resetForm(); else if (inl) homeEdit();
   updId = id; inl = { type: "upd", id };
   drawItems();
   $("dform").classList.toggle("hide", !canUpd());
@@ -1396,15 +1404,12 @@ function closeUpdate() { homeEdit(); }
 $("dclose").onclick = closeUpdate;
 $("dquick").onclick = async e => {                  // one tap sets every item (saved one by one, exactly like the item pickers)
   const b = e.target.closest("button[data-all]"); if (!b || !updId || !canUpd()) return;
-  const v = b.dataset.all, sels = [...$("ditems").querySelectorAll("select[data-item]")].filter(x => x.value !== v);
-  if (!sels.length) { toast("All items are already " + (v === "Done" ? "Done" : v)); return; }
+  const v = b.dataset.all, ids = itemsOf(updId).filter(i => istOf(i) !== v).map(i => i.id);
+  if (!ids.length) { toast("All items are already " + (v === "Done" ? "Done" : v)); return; }
   $("dquick").querySelectorAll("button").forEach(x => x.disabled = true);
-  for (const sel of sels) {
-    if (!document.body.contains(sel)) break;
-    sel.value = v; sel.dispatchEvent(new Event("change", { bubbles: true }));
-    for (let k = 0; k < 100 && sel.dataset.busy; k++) await new Promise(r => setTimeout(r, 50));
-  }
-  $("dquick").querySelectorAll("button").forEach(x => x.disabled = false);
+  try {                                             // goes by item, not by the pickers on screen: those are re-drawn after every save
+    for (const id of ids) if (!(await itemChange(null, { dataset: { item: id }, value: v }))) break;
+  } finally { $("dquick").querySelectorAll("button").forEach(x => x.disabled = false); }
 };
 matchMedia("(max-width:820px)").addEventListener("change", () => { try { const keep = inl; renderDash(); renderOrders(); if (keep && !inl) { inl = keep; placeInline(); } } catch (_) {} });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && inl) { inl.type === "edit" ? (resetForm(), show("orders")) : closeUpdate(); } });
@@ -1413,11 +1418,11 @@ $("dsave").onclick = async () => {
   const a = $("dact").value.trim(), h = $("dhold").value.trim(), n = $("dnote").value.trim();
   if (!a && !h && !n) { toast("Write an update first"); return; }
   const txt = [a && "Action: " + a, h && "Hold: " + h, n && "Note: " + n].filter(Boolean).join(" | ");
-  const dbtn = $("dsave"); if (dbtn.disabled) return; dbtn.disabled = true;
-  let error; try { ({ error } = await db.from("activity_log").insert({ order_id: updId, action: txt, done_by: me.name })); } finally { dbtn.disabled = false; }
+  const id = updId, dbtn = $("dsave"); if (dbtn.disabled) return; dbtn.disabled = true;
+  let error; try { ({ error } = await db.from("activity_log").insert({ order_id: id, action: txt, done_by: me.name })); } finally { dbtn.disabled = false; }
   if (error) { toast("Not saved: " + error.message); return; }
-  ["dact", "dhold", "dnote"].forEach(x => $(x).value = "");
-  toast("Update saved"); loadLog(updId);
+  toast("Update saved"); if (updId !== id) return;     // another order was opened meanwhile: leave its text alone
+  ["dact", "dhold", "dnote"].forEach(x => $(x).value = ""); loadLog(id);
 };
 
 // ---- order form (new + edit) ----
@@ -1459,7 +1464,7 @@ $("addrow").onclick = () => addRow();
 
 function resetForm() {
   homeEdit();
-  editing = null; removedIds = [];
+  editing = null; removedIds = []; aiVals = {};
   clearUpload(); $("uppanel").classList.remove("hide");
   setEmpOptions();
   $("po").value = ""; $("co").value = ""; $("dd").value = ""; $("od").value = today(); $("note").value = ""; $("notecnt").textContent = "0";
@@ -1489,6 +1494,7 @@ function startEdit(id) {
   $("save").textContent = "Update order";
   $("cancel").classList.remove("hide");
   inl = { type: "edit", id }; placeInline();
+  document.querySelectorAll("#irows textarea").forEach(fit);      // measured again now that the form is visible, so long text is not cut off
 }
 $("cancel").onclick = () => { resetForm(); show("orders"); };
 
@@ -1501,7 +1507,7 @@ function readRows() {
     };
     const id = r.dataset.id ? +r.dataset.id : null;
     if (!x.item_description && !x.quantity) { if (id) del.push(id); return; } // blank row
-    out.push({ ...x, id });
+    out.push({ ...x, id, tr: r });
   });
   return { rows: out, del };
 }
@@ -1604,8 +1610,8 @@ async function saveNew(po, co, empName, salesPhone, rows, autoGen) {
   }
   const r2 = await db.from("order_items").insert(rows.map(r => ({ item_description: r.item_description, micron: r.micron, size: r.size, unit: r.unit, quantity: Number(r.quantity), ...rateField(r), item_status: "Pending", order_id: o.id })));
   if (r2.error) {
-    const rb = await db.from("orders").delete().eq("id", o.id);                    // do not leave an empty order behind
-    msg.textContent = rb.error ? "Order saved but items failed: " + r2.error.message + ". Ask Management to delete order " + po + " and enter it again." : "Order not saved (items failed: " + r2.error.message + "). Nothing was kept, please press Save order again.";
+    const rb = await db.from("orders").delete().eq("id", o.id).select("id");       // do not leave an empty order behind
+    msg.textContent = rb.error || !(rb.data || []).length ? "Order saved but items failed: " + r2.error.message + ". Ask Management to delete order " + po + " and enter it again." : "Order not saved (items failed: " + r2.error.message + "). Nothing was kept, please press Save order again.";
     await load(); return;
   }
   const log = Promise.resolve(db.from("activity_log").insert({ order_id: o.id, action: "Order created", done_by: me.name })).catch(() => {});
@@ -1616,7 +1622,9 @@ async function saveEdit(po, co, empName, salesPhone, rows, del) {
   const msg = $("nmsg"), id = editing;
   const fail = async t => { msg.textContent = t; await load(); };
   const upd = { po_id: po, company_name: co, order_date: $("od").value, delivery_date: $("dd").value || null, ...noteField() };
-  if (me.role === "Management") { upd.assigned_employee = empName; upd.sales_phone = salesPhone || null; }
+  if (me.role === "Management") { upd.assigned_employee = empName;
+    const was = orders.find(x => x.id === id);
+    if (salesPhone || !was || title(was.assigned_employee) !== empName) upd.sales_phone = salesPhone || null; }      // same person, phone not known here: keep the saved phone
   const r = await db.from("orders").update(upd).eq("id", id).select();
   if (r.error || !r.data.length) { return fail("Order not updated: " + (r.error ? r.error.message : "you don't have permission, or the order is already completed.")); }
   for (const x of rows.filter(x => x.id)) {
@@ -1625,12 +1633,18 @@ async function saveEdit(po, co, empName, salesPhone, rows, del) {
   }
   const fresh = rows.filter(x => !x.id).map(x => ({ item_description: x.item_description, micron: x.micron, size: x.size, unit: x.unit, quantity: Number(x.quantity), ...rateField(x), item_status: "Pending", order_id: id }));
   if (fresh.length) {
-    const ri = await db.from("order_items").insert(fresh);
+    const ri = await db.from("order_items").insert(fresh).select("id");
     if (ri.error) return fail("New items not added: " + ri.error.message);
+    const trs = rows.filter(x => !x.id).map(x => x.tr);             // these rows are saved now: pressing save again must not add them twice
+    (ri.data || []).forEach((d, k) => { if (trs[k]) trs[k].dataset.id = d.id; });
   }
   if (del.length) {
     const rd = await db.from("order_items").delete().in("id", del).select();
     if (rd.error) return fail("Removed items could not be deleted: " + rd.error.message);
+    if ((rd.data || []).length < del.length) {
+      const left = await db.from("order_items").select("id").in("id", del);
+      if (!left.error && left.data.length) return fail("Removed items could not be deleted: you don't have permission. Other changes were saved.");
+    }
   }
   const log = Promise.resolve(db.from("activity_log").insert({ order_id: id, action: "Order details edited", done_by: me.name })).catch(() => {});
   resetForm(); toast("Order updated"); await Promise.all([load(), log]); show("orders");
@@ -1659,6 +1673,10 @@ Return ONLY JSON, with no other text, written compactly on a single line without
 const toB64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1]); r.onerror = () => rej(new Error("Could not read the file")); r.readAsDataURL(blob); });
 
 async function prepFile(file) {
+  if (!file.type) {                                  // some phones and mail apps do not say what kind of file it is: go by the name
+    const x = (/\.(pdf|jpe?g|png|webp)$/i.exec(file.name || "") || [])[1];
+    if (x) file = new File([file], file.name, { type: /pdf/i.test(x) ? "application/pdf" : "image/" + x.toLowerCase().replace("jpg", "jpeg") });
+  }
   if (file.type === "application/pdf") {
     if (file.size > 10 * 1024 * 1024) throw new Error("the PDF is larger than 10 MB");
     return { blob: file, name: file.name, mime: "application/pdf", b64: await toB64(file) };
@@ -1668,8 +1686,9 @@ async function prepFile(file) {
     try { bmp = await createImageBitmap(file); } catch (e) { throw new Error("this image type is not supported, please use JPG or PNG"); }
     const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
     const c = document.createElement("canvas"); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
-    const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
+    const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height); if (bmp.close) bmp.close();
     const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.75));
+    if (!blob) throw new Error("the picture could not be opened, please try a smaller one");
     return { blob, name: file.name.replace(/\.[^.]+$/, "") + ".jpg", mime: "image/jpeg", b64: await toB64(blob) };
   }
   throw new Error("please upload a PDF or an image (JPG or PNG)");
@@ -1690,13 +1709,12 @@ function wakeReader() {
 
 async function extractFrom(p) {
   if (!db) throw new Error("the app is not connected to Supabase");
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 90000);
+  let timer; const limit = new Promise((_, no) => { timer = setTimeout(() => no(new Error("the AI took too long, please try again")), 100000); });
   try {
     // The AI key lives in Supabase (Edge Function "super-handler"), never in this website
-    const { data, error } = await db.functions.invoke("super-handler", {
-      body: { mimeType: p.mime, base64: p.b64, prompt: PROMPT() },
-      signal: ctl.signal
-    });
+    const { data, error } = await Promise.race([limit, db.functions.invoke("super-handler", {
+      body: { mimeType: p.mime, base64: p.b64, prompt: PROMPT() }
+    })]);
     if (error) {
       let msg = error.message || "AI request failed";
       try { const j = await error.context.json(); msg = (j.error && (j.error.message || j.error)) || msg; } catch (_) {}
@@ -1705,9 +1723,6 @@ async function extractFrom(p) {
     if (data && data.error) throw new Error(data.error.message || String(data.error));
     const text = ((((data.candidates || [])[0] || {}).content || {}).parts || []).map(x => x.text || "").join("\n");
     return parseJson(text);
-  } catch (e) {
-    if (e.name === "AbortError") throw new Error("the AI took too long, please try again");
-    throw e;
   } finally { clearTimeout(timer); }
 }
 
@@ -1742,7 +1757,9 @@ $("zclose").onclick = closePv;
 $("pvstage").onclick = e => { if (e.target.id === "pvimg") { pvScale = pvScale > 1 ? 1 : 2.5; fitImg(); } };
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("pvmodal").classList.contains("hide")) closePv(); });
 
+let scanNo = 0, scanBusy = false, aiVals = {};       // scanNo: only the newest upload may fill the form
 function clearUpload() {
+  scanNo++; if (scanBusy) { scanBusy = false; $("pvbox").classList.remove("scanning"); if (!saving) $("save").disabled = false; }
   pendingFile = null;
   if (pvUrl) { URL.revokeObjectURL(pvUrl); pvUrl = null; }
   $("pvbox").innerHTML = ""; $("pvpanel").classList.add("hide"); $("split").classList.remove("has");
@@ -1753,10 +1770,13 @@ function applyExtract(x) {
   document.querySelectorAll(".warn").forEach(e => e.classList.remove("warn"));
   const unsure = new Set(Array.isArray(x.uncertain_fields) ? x.uncertain_fields : []);
   const mark = (id, bad) => { if (bad) $(id).classList.add("warn"); };
+  // anything the previous file filled in, and nobody changed, is cleared: a second PO never keeps the first one's number or dates
+  Object.entries(aiVals).forEach(([id, v]) => { if ($(id).value === v) $(id).value = id === "od" ? today() : ""; });
   if (x.company_name) $("co").value = String(x.company_name).trim();
   if (x.po_number) $("po").value = String(x.po_number).trim();
   if (okDate(x.order_date)) $("od").value = x.order_date;
   if (okDate(x.delivery_date)) $("dd").value = x.delivery_date;
+  aiVals = {}; [["co", x.company_name], ["po", x.po_number], ["od", okDate(x.order_date)], ["dd", okDate(x.delivery_date)]].forEach(([id, got]) => { if (got) aiVals[id] = $(id).value; });
   mark("co", !x.company_name || unsure.has("company_name"));
   mark("po", !!x.po_number && unsure.has("po_number"));
   mark("dd", !okDate(x.delivery_date) || unsure.has("delivery_date"));
@@ -1764,8 +1784,8 @@ function applyExtract(x) {
   const list = (Array.isArray(x.items) ? x.items : []).filter(i => i && (i.item_description || i.quantity));
   $("irows").innerHTML = "";
   (list.length ? list : [{}]).forEach(i => {
-    const q = Number(i.quantity), unit = normUnit(i.unit);
-    addRow({ item_description: i.item_description || "", micron: i.micron || "", size: i.size || "", quantity: q > 0 ? q : "", unit, rate: Number(i.rate) > 0 ? Number(i.rate) : "" });
+    const num = v => Number(String(v ?? "").replace(/[,\s\u20b9]/g, "") || NaN), q = num(i.quantity), rt = num(i.rate), unit = normUnit(i.unit);
+    addRow({ item_description: i.item_description || "", micron: i.micron || "", size: i.size || "", quantity: q > 0 ? q : "", unit, rate: rt > 0 ? rt : "" });
     const row = $("irows").lastElementChild, bad = i.uncertain === true;
     row.querySelectorAll("input, textarea").forEach(el => { if (bad) el.classList.add("warn"); });
     if (!(q > 0)) row.querySelector(".q").classList.add("warn");
@@ -1784,28 +1804,33 @@ document.addEventListener("change", e => { if (e.target.classList) e.target.clas
 
 async function handleFile(file) {
   if (!file || editing) return;
+  const no = ++scanNo, old = () => no !== scanNo; scanBusy = true;
   setStat("busy", '<span class="spin"></span> Reading the file. This takes about 10 to 20 seconds...');
   $("save").disabled = true;
   try {
-    const p = await prepFile(file);
+    const p = await prepFile(file); if (old()) return;
     pendingFile = p; setPreview(p); $("pvbox").classList.add("scanning");
-    const x = await extractFrom(p);
+    const x = await extractFrom(p); if (old()) return;      // another file was chosen, or the form was closed, while this one was read
     const n = applyExtract(x);
     setStat("ok", `Found ${n} item${n === 1 ? "" : "s"}. Check the form below. ` + (document.querySelectorAll("#new .warn").length ? document.querySelectorAll("#new .warn").length + " highlighted field(s) need checking against the original file." : "Nothing looks doubtful, but please still check.") + (x.notes ? " Note: " + esc(x.notes) : "") +
       ' <button class="alt sm" id="rmfile" type="button">Remove file</button>');
   } catch (e) {
+    if (old()) return;
     setStat("err", "Could not read the file: " + esc(e.message) + ". You can still fill the form by hand." + (pendingFile ? ' <button class="alt sm" id="rmfile" type="button">Remove file</button>' : ""));
-  } finally { $("pvbox").classList.remove("scanning"); $("save").disabled = false; $("fpick").value = ""; $("fsnap").value = ""; }
+  } finally { if (!old()) { scanBusy = false; $("pvbox").classList.remove("scanning"); $("save").disabled = false; $("fpick").value = ""; $("fsnap").value = ""; } }
 }
 $("pick").onclick = () => { wakeReader(); $("fpick").click(); };
-let camStream = null;
+let camStream = null, camWait = false;
 async function openCam() {
+  if (camStream || camWait) return;                  // a double tap must not start the camera twice
   wakeReader();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { $("fsnap").click(); return; }
+  camWait = true;
   try {
     camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 } }, audio: false });
     $("camvid").srcObject = camStream; $("camov").classList.remove("hide");
   } catch (e) { toast("Camera is blocked or not found. Allow the camera, or pick a photo instead."); $("fsnap").click(); }
+  finally { camWait = false; }
 }
 function closeCam() {
   if (camStream) camStream.getTracks().forEach(t => t.stop());
@@ -1876,6 +1901,9 @@ document.addEventListener("pointerdown", e => {
   b.appendChild(sp); setTimeout(() => sp.remove(), 600);
 });
 
+// scrolling with the mouse over a quantity or rate must scroll the page, not change the number
+document.addEventListener("wheel", () => { const a = document.activeElement; if (a && a.type === "number") a.blur(); }, { passive: true });
+
 $("note").addEventListener("input", () => { $("notecnt").textContent = $("note").value.length; fit($("note")); });
 
 
@@ -1923,7 +1951,7 @@ function chartHover(st, cnt) {
   if (st) { $("dtot").textContent = cnt[st]; $("dlbl").textContent = st; } else { $("dtot").textContent = chartTotal; $("dlbl").textContent = "orders"; }
 }
 function chartGo(st) {
-  fstat = st; onlyToday = false; onlyDay = chartDay; onlyRecentDisp = false; $("q").value = "";
+  fstat = st; onlyToday = false; onlyDay = chartDay; onlyRecentDisp = false; $("q").value = ""; $("fsp").value = ""; $("fdt").value = "";
   document.querySelectorAll("#chips button").forEach(x => x.classList.toggle("on", x.dataset.s === fstat));
   show("orders"); renderOrders();
 }
@@ -1974,11 +2002,11 @@ renderDash = later(renderDash, "dash"); renderOrders = later(renderOrders, "orde
 // ---- tabs ----
 function show(t) {
   if (t === "new" && !canNew()) return;
-  if (editing || inl) resetForm();
+  if (editing) resetForm(); else if (inl) homeEdit();      // closing an update panel keeps a half-typed new order
   if (t === "dash") renderDash.flush(); if (t === "orders") renderOrders.flush();
   ["dash", "orders", "new"].forEach(x => $(x).classList.toggle("hide", x !== t));
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
-  if (t === "new") wakeReader();
+  if (t === "new") { wakeReader(); document.querySelectorAll("#irows textarea").forEach(fit); }
 }
 $("tabs").onclick = e => { const b = e.target.closest("button[data-t]"); if (b) show(b.dataset.t); };
 
