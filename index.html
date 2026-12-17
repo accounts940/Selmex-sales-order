@@ -302,6 +302,7 @@ table.itb{display:block;min-width:0;table-layout:auto}
 #go{position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;gap:10px;font-size:15px}
 #go:hover:not(:disabled){transform:translateY(-1px)}
 .spin{display:inline-block;width:16px;height:16px;border:2px solid #ffffff66;border-top-color:#fff;border-radius:50%;animation:spinr .7s linear infinite}
+.upstat .spin{border-color:#c9ccf0;border-top-color:var(--blue)}
 .msg.okmsg{color:var(--ok)}
 
 /* loading bar */
@@ -1732,7 +1733,7 @@ function setStat(kind, html) {
 function setPreview(p) {
   if (pvUrl) URL.revokeObjectURL(pvUrl);
   pvUrl = URL.createObjectURL(p.blob);
-  $("pvbox").innerHTML = p.mime === "application/pdf" ? `<embed src="${pvUrl}" type="application/pdf">` : `<img src="${pvUrl}" alt="Uploaded order">`;
+  $("pvbox").innerHTML = p.mime === "application/pdf" ? `<embed src="${pvUrl}#toolbar=0&navpanes=0&view=FitH" type="application/pdf">` : `<img src="${pvUrl}" alt="Uploaded order">`;
   $("pvpanel").classList.remove("hide"); $("split").classList.add("has");
 }
 
@@ -1742,7 +1743,7 @@ function fitImg() { const im = $("pvimg"); if (im) im.style.width = (pvScale * 1
 function openPv() {
   if (!pendingFile || !pvUrl) return;
   const pdf = pendingFile.mime === "application/pdf";
-  $("pvstage").innerHTML = pdf ? `<iframe src="${pvUrl}" title="Original PO"></iframe>` : `<img id="pvimg" src="${pvUrl}" alt="Original PO">`;
+  $("pvstage").innerHTML = pdf ? `<iframe src="${pvUrl}#navpanes=0&view=FitH" title="Original PO"></iframe>` : `<img id="pvimg" src="${pvUrl}" alt="Original PO">`;
   $("pvtools").classList.toggle("hide", pdf);
   pvScale = 1; fitImg();
   $("pvmodal").classList.remove("hide"); document.body.style.overflow = "hidden";
@@ -1805,7 +1806,7 @@ document.addEventListener("change", e => { if (e.target.classList) e.target.clas
 async function handleFile(file) {
   if (!file || editing) return;
   const no = ++scanNo, old = () => no !== scanNo; scanBusy = true;
-  setStat("busy", '<span class="spin"></span> Reading the file. This takes about 10 to 20 seconds...');
+  setStat("busy", '<span class="spin"></span> Reading the file. This usually takes a few seconds...');
   $("save").disabled = true;
   try {
     const p = await prepFile(file); if (old()) return;
