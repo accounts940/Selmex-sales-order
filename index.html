@@ -657,7 +657,7 @@ body{-webkit-tap-highlight-color:transparent}
   .dquick{display:none!important}
 }
 .dquick.hide{display:none!important}
-.dall{padding:0 0 10px}.dall button{width:100%;min-height:44px;border-radius:12px;padding:10px 14px;font-weight:700}.dall button:disabled{opacity:.6}
+.dall{display:flex;justify-content:flex-end;padding:0 0 8px}.dall.hide{display:none}.dall button.pri{width:auto;min-height:34px;border-radius:10px;padding:6px 14px;font-size:13px;font-weight:600}.dall button:disabled{opacity:.6}
 
 /* ===================== missing-rate reminder ===================== */
 #ratemodal{position:fixed;inset:0;z-index:520;display:grid;place-items:center;padding:16px;visibility:hidden;pointer-events:none}
@@ -1297,12 +1297,16 @@ const itemChange = async (e, sel) => {
   const { data: okRow, error } = await db.from("order_items").update({ item_status: status }).eq("id", it0.id).select("id");
   if (error || !okRow || !okRow.length) { toast("Not saved: " + (error ? error.message : "you don't have permission, or the item was removed. Press refresh.")); sel.value = it0.item_status || "Pending"; return; }
   const it = items.find(x => x.id == it0.id) || it0; it.item_status = status;
+  return settle(it.order_id, [`${it.item_description} marked ${status}`]);
+};
+// shared by one item and by many items: read the order back, follow its status, write the history, redraw once
+const settle = async (oid, notes) => {
   // read this order's items back from the database, so the order status is worked out from what is really saved
-  const fresh = await db.from("order_items").select("id,item_status").eq("order_id", it.order_id);
+  const fresh = await db.from("order_items").select("id,item_status").eq("order_id", oid);
   if (!fresh.error && fresh.data) fresh.data.forEach(f => { const x = items.find(y => y.id === f.id); if (x) x.item_status = f.item_status; });
-  const st = items.filter(x => x.order_id === it.order_id).map(x => x.item_status || "Pending");
+  const st = items.filter(x => x.order_id === oid).map(x => x.item_status || "Pending");
   const os = st.every(s => s === "Dispatched") ? "Dispatched" : st.every(s => s === "Done" || s === "Dispatched") ? "Completed" : st.some(s => s !== "Pending") ? "In Production" : "Pending";
-  const o = orders.find(x => x.id === it.order_id);
+  const o = orders.find(x => x.id === oid);
   if (!o) { await load(); return true; }
   if (o.status !== os) {
     const now = new Date().toISOString(), fin = os === "Completed" || os === "Dispatched";
@@ -1314,13 +1318,25 @@ const itemChange = async (e, sel) => {
     if (r.error) toast("Item saved, but order status could not be saved: " + r.error.message);
     else if (os === "Completed" || os === "Dispatched") celebrateNext = true;
   }
-  const log = Promise.resolve(db.from("activity_log").insert({ order_id: o.id, action: `${it.item_description} marked ${status}`, done_by: me.name })).catch(() => {});
+  const log = Promise.resolve(db.from("activity_log").insert(notes.map(action => ({ order_id: o.id, action, done_by: me.name })))).catch(() => {});
   writes++; toast("Saved"); flashId = o.id; renderDash(); renderOrders(); if (updId) drawItems(); partialPop(o.id);
   if (celebrateNext) { celebrateNext = false; celebrate(); }
   await log;                                        // the screen is already up to date; only the next change waits for the history entry
   return true;
 };
 
+// many items of one order in a single save and a single redraw (Dispatch all / Set every item)
+const bulkItems = async (oid, ids, status) => {
+  if (!canUpd()) { toast("You can't change status"); return false; }
+  writes++;
+  const { data: okRows, error } = await db.from("order_items").update({ item_status: status }).in("id", ids).select("id");
+  const saved = new Set((okRows || []).map(r => r.id));
+  if (error || !saved.size) { toast("Not saved: " + (error ? error.message : "you don't have permission, or the items were removed. Press refresh.")); if (updId) drawItems(); return false; }
+  const done = items.filter(x => saved.has(x.id)); done.forEach(x => { x.item_status = status; });
+  if (saved.size < ids.length) toast("Only " + saved.size + " of " + ids.length + " items could be saved. Press refresh and try again.");
+  await settle(oid, done.map(x => `${x.item_description} marked ${status}`));
+  return saved.size === ids.length;
+};
 // ---- inline panels (Update / Track / Edit open under the order row) ----
 let updId = null, inl = null;
 const home = () => $("new").querySelector(".lcol");
@@ -1381,7 +1397,7 @@ function drawItems() {
   $("dquick").classList.toggle("hide", !(canUpd() && its.length > 1));
   const left = its.filter(i => istOf(i) !== "Dispatched").length;
   $("dall").classList.toggle("hide", !(me && me.role === "Management" && its.length > 1 && left > 0));
-  $("dallbtn").textContent = "Dispatch all items (" + left + ")";
+  $("dallbtn").textContent = "Dispatch all (" + left + ")";
   const pp = prog(updId), pbox = pp.partial ? `<div class="pgbox"><div class="d"><b>Done / dispatched (${pp.fin})</b>${[...pp.disp, ...pp.done].map(nm).join(", ")}</div><div class="l"><b>Still left (${pp.left.length})</b>${pp.left.map(nm).join(", ")}</div></div>` : "";
   $("ditems").innerHTML = pbox + its.map(i => `<div class="di"><div><b>${esc(i.item_description)}</b><small>${[i.micron, i.size].filter(Boolean).map(esc).join(" · ")}${i.micron || i.size ? " · " : ""}${esc(i.quantity)} ${esc(i.unit || "")}${canRate() && i.rate != null ? " · " + money(i.rate) + " each" : ""}</small></div>` +
     (canUpd() ? `<select data-item="${i.id}" aria-label="Item status">${ISTAT.map(x => `<option${x === i.item_status ? " selected" : ""}>${x}</option>`).join("")}</select>` : badge(i.item_status || "Pending")) + `</div>`).join("") || '<p class="empty">No items</p>';
@@ -1414,7 +1430,7 @@ $("dquick").onclick = async e => {                  // one tap sets every item (
   if (!ids.length) { toast("All items are already " + (v === "Done" ? "Done" : v)); return; }
   $("dquick").querySelectorAll("button").forEach(x => x.disabled = true);
   try {                                             // goes by item, not by the pickers on screen: those are re-drawn after every save
-    for (const id of ids) if (!(await itemChange(null, { dataset: { item: id }, value: v }))) break;
+    await bulkItems(updId, ids, v);
   } finally { $("dquick").querySelectorAll("button").forEach(x => x.disabled = false); }
 };
 $("dallbtn").onclick = async () => {                 // Management only: every item of this order goes to Dispatched in one tap
@@ -1423,8 +1439,8 @@ $("dallbtn").onclick = async () => {                 // Management only: every i
   if (!o || !ids.length) { toast("All items are already Dispatched"); return; }
   if (!confirm("Dispatch all " + ids.length + " item" + (ids.length > 1 ? "s" : "") + " of " + o.po_id + " (" + o.company_name + ")?")) return;
   const b = $("dallbtn"); if (b.disabled) return; b.disabled = true;
-  try {                                             // saved item by item, exactly like the item pickers, so the order status and history follow as usual
-    for (const id of ids) if (!(await itemChange(null, { dataset: { item: id }, value: "Dispatched" }))) break;
+  try {                                             // one save for all items; the order status and history follow as usual
+    await bulkItems(updId, ids, "Dispatched");
   } finally { b.disabled = false; }
 };
 matchMedia("(max-width:820px)").addEventListener("change", () => { try { const keep = inl; renderDash(); renderOrders(); if (keep && !inl) { inl = keep; placeInline(); } } catch (_) {} });
